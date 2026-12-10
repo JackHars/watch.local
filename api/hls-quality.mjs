@@ -1,6 +1,6 @@
 // Keep a master playlist (and its alternate audio/subtitles), but expose only
 // its highest advertised video rendition to IPTV clients.
-function attributes(line) {
+export function hlsAttributes(line) {
   return Object.fromEntries([...line.slice(line.indexOf(':') + 1).matchAll(/(?:^|,)([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map(match => [match[1], match[2] ?? match[3]]));
 }
 
@@ -22,7 +22,7 @@ export function highestQualityPlaylist(playlist) {
   let pending;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index].trim();
-    if (line.startsWith('#EXT-X-STREAM-INF:')) pending = { tag: index, attrs: attributes(line) };
+    if (line.startsWith('#EXT-X-STREAM-INF:')) pending = { tag: index, attrs: hlsAttributes(line) };
     else if (pending && line && !line.startsWith('#')) {
       variants.push({ ...pending, uri: index, ...quality(pending.attrs) }); pending = null;
     }

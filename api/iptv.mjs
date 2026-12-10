@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { join } from 'node:path';
 import { settingsStore, dataDirectory as settingsDirectory, activeUser } from './settings.mjs';
 import { requireSession, authenticateRequest } from './sessions.mjs';
 import { getCatalogData, resolveStream, fetchUpstream } from './platform.mjs';
@@ -15,11 +16,14 @@ import { validatedPlaylist } from './providers.mjs';
 import { createLiveProvider } from './live.mjs';
 import { createZliveRelay } from './zlive-media.mjs';
 import { sportsMediaURL } from './sports-playback.mjs';
+import { createDownloads, downloadSelection } from './downloads.mjs';
+import { serveDownloadFile } from './download-hls.mjs';
 
 const dataDirectory = pathToFileURL(settingsDirectory + '/');
 const userContext = new AsyncLocalStorage();
 const currentUser = () => userContext.getStore()?.user || settingsStore.user(settingsStore.get()?.ownerId);
 const subtitles = createSubtitleService({ fetchResource: fetchUpstream });
+export const downloads = createDownloads({ directory: join(settingsDirectory, 'downloads'), metadata: getCatalogData, resolve: resolveStream, subtitles });
 const zliveRelay = createZliveRelay({ fetchResource: (url, options) => fetchUpstream(url, 15000, options) });
 const DAY = 86400000;
 const image = (path, size = 'w500') => path ? `https://image.tmdb.org/t/p/${size}${path}` : '';
@@ -74,6 +78,7 @@ export function initializeIPTV(config = {}) {
     catalog = await readJSON('catalog.json', catalog);
     metadataService.setSearchCatalog(catalog);
     episodeIndex = await readJSON('episodes.json', {});
+    await downloads.initialize();
     liveTV = createLiveProvider({ directory: config.sportsDirectory || fileURLToPath(dataDirectory), sportsSource: config.sportsSource, zliveSource: config.zliveSource, timstreamsSource: config.timstreamsSource, strmfreeSource: config.strmfreeSource, scorezoneSource: config.scorezoneSource, aurasportsSource: config.aurasportsSource, getConfig: () => settingsStore.config().live });
     await liveTV.initialize();
   })();
@@ -160,11 +165,25 @@ function manageOrigin(req) {
 }
 
 function genreId(item) { return String(item.genre_ids?.[0] || item.genres?.[0]?.id || 0); }
+function savedTitle(item) {
+  const { id, title, poster_path, genres, genre_ids, overview, vote_average, release_date, first_air_date } = item;
+  return { id, title, name: title, poster_path, genres, genre_ids, overview, vote_average, release_date, first_air_date };
+}
+function iptvTitles(type) {
+  const items = type === 'movie' ? catalog.movies : catalog.series;
+  const titles = new Map(items.map(item => [item.id, item]));
+  for (const item of downloads.readyItems()) if (item.type === type && !titles.has(item.id)) titles.set(item.id, savedTitle(item));
+  return [...titles.values()];
+}
 async function categories(type) {
   await ensureCatalog();
-  const list = type === 'movie' ? catalog.movies : catalog.series;
+  const list = iptvTitles(type);
   const present = new Set(list.map(genreId));
-  const data = await getCatalogData(`/genre/${type}/list`);
+  const data = await getCatalogData(`/genre/${type}/list`).catch(error => {
+    const saved = downloads.readyItems().filter(item => item.type === type);
+    if (!saved.length) throw error;
+    return { genres: [...new Map(saved.flatMap(item => item.genres || []).map(genre => [genre.id,genre])).values()] };
+  });
   const result = (data.genres || []).filter(genre => present.has(String(genre.id))).map(genre => ({ category_id: String(genre.id), category_name: genre.name, parent_id: 0 }));
   if (present.has('0')) result.push({ category_id: '0', category_name: 'Other', parent_id: 0 });
   return result;
@@ -190,22 +209,37 @@ function detailFields(item) {
 
 async function seriesDetails(seriesId, base) {
   const id = idNumber(seriesId);
+  const saved = downloads.readyItems().filter(item => item.type === 'tv' && item.id === id);
   let cached = seriesCache.get(id);
   if (!cached || Date.now() - cached.at > 3600000) {
-    const item = await getCatalogData(`/tv/${id}`, { append_to_response: 'credits' });
-    const seasons = await pool(item.seasons || [], async season => {
-      const data = await getCatalogData(`/tv/${id}/season/${season.season_number}`);
-      return { meta: season, episodes: data.episodes || [] };
-    });
-    for (const season of seasons) for (const episode of season.episodes) {
-      episodeIndex[String(episode.id)] = { tmdb: id, season: episode.season_number, episode: episode.episode_number };
+    try {
+      const item = await getCatalogData(`/tv/${id}`, { append_to_response: 'credits' });
+      const seasons = await pool(item.seasons || [], async season => {
+        const data = await getCatalogData(`/tv/${id}/season/${season.season_number}`);
+        return { meta: season, episodes: data.episodes || [] };
+      });
+      for (const season of seasons) for (const episode of season.episodes) {
+        episodeIndex[String(episode.id)] = { tmdb: id, season: episode.season_number, episode: episode.episode_number };
+      }
+      await saveJSON('episodes.json', episodeIndex);
+      cached = { at: Date.now(), item, seasons };
+      seriesCache.set(id, cached);
+      if (seriesCache.size > 100) seriesCache.delete(seriesCache.keys().next().value);
+    } catch (error) {
+      if (!saved.length) throw error;
+      cached ||= { item: savedTitle(saved[0]), seasons: [] };
     }
-    await saveJSON('episodes.json', episodeIndex);
-    cached = { at: Date.now(), item, seasons };
-    seriesCache.set(id, cached);
-    if (seriesCache.size > 100) seriesCache.delete(seriesCache.keys().next().value);
   }
-  const { item, seasons } = cached;
+  const { item } = cached;
+  const seasons = cached.seasons.map(s => ({ meta: s.meta, episodes: [...s.episodes] }));
+  for (const ep of saved) {
+    let season = seasons.find(s => s.meta.season_number === ep.season);
+    if (!season) { season = { meta: { season_number: ep.season, name: ep.seasonName }, episodes: [] }; seasons.push(season); }
+    if (!season.episodes.some(e => e.episode_number === ep.episode)) {
+      season.episodes.push({ id: ep.episodeId, season_number: ep.season, episode_number: ep.episode, name: ep.episodeName, still_path: ep.still_path, air_date: ep.air_date });
+      season.episodes.sort((a,b) => a.episode_number - b.episode_number);
+    }
+  }
   const episodes = {};
   for (const season of seasons) episodes[String(season.meta.season_number)] = season.episodes.map(e => ({
     id: String(e.id), episode_num: e.episode_number, title: e.name || `Episode ${e.episode_number}`, container_extension: 'm3u8', season: e.season_number, added: settings.createdAt, custom_sid: '', direct_source: streamURL(base, 'series', e.id),
@@ -218,8 +252,11 @@ async function seriesDetails(seriesId, base) {
 function mediaToken(upstream, extra = {}) {
   const url = new URL(upstream);
   if (!['http:', 'https:'].includes(url.protocol)) throw new HttpError(502, 'Unsupported media URL.');
+  return signMedia({ ...extra, u: url.href });
+}
+function signMedia(payload) {
   const user = currentUser();
-  const data = Buffer.from(JSON.stringify({ ...extra, uid: user.id, version: user.version, u: url.href, exp: userContext.getStore()?.mediaExpiry || Date.now() + DAY })).toString('base64url');
+  const data = Buffer.from(JSON.stringify({ ...payload, uid: user.id, version: user.version, exp: userContext.getStore()?.mediaExpiry || Date.now() + DAY })).toString('base64url');
   const signature = createHmac('sha256', settings.secret).update(data).digest('base64url');
   return `${data}.${signature}`;
 }
@@ -232,13 +269,13 @@ function assetURL(base, upstream, hint = 'segment', headers, context = {}) {
     : hint === 'key' ? 'key.bin' : hint === 'map' ? 'init.mp4' : `segment.${extension || 'ts'}`;
   return `${base}/iptv/media/${mediaToken(upstream, { ...context, ...(headers ? { headers } : {}) })}/${suffix}`;
 }
-function assetTarget(token) {
+function assetTarget(token, download = false) {
   const [data, signature, extra] = token.split('.');
   if (!data || !signature || extra || !equal(signature, createHmac('sha256', settings.secret).update(data).digest('base64url'))) throw new HttpError(403, 'Invalid media link.');
   let decoded;
   try { decoded = JSON.parse(Buffer.from(data, 'base64url')); } catch { throw new HttpError(403, 'Invalid media link.'); }
   if (!Number.isFinite(decoded.exp) || decoded.exp < Date.now()) throw new HttpError(403, 'Media link expired. Reopen the title in your player.');
-  if (!/^https?:\/\//.test(decoded.u)) throw new HttpError(403, 'Invalid media URL.');
+  if (download ? !decoded.download : !/^https?:\/\//.test(decoded.u)) throw new HttpError(403, 'Invalid media link type.');
   const user = settingsStore.user(decoded.uid);
   if (!activeUser(user) || decoded.version !== user.version) throw new HttpError(403, 'This media link is no longer valid. Reopen the title.');
   if (userContext.getStore()) Object.assign(userContext.getStore(), { user, mediaExpiry: decoded.exp });
@@ -379,9 +416,16 @@ async function serveTitle(req, res, kind, id, params, base) {
   let tmdb, season = null, episode = null;
   if (kind === 'movie') tmdb = idNumber(id);
   else {
-    const entry = episodeIndex[String(idNumber(id))];
+    const episodeId = idNumber(id);
+    const saved = downloads.readyItems().find(item => item.episodeId === episodeId);
+    const entry = saved ? { tmdb: saved.id, season: saved.season, episode: saved.episode } : episodeIndex[String(episodeId)];
     if (!entry) throw new HttpError(404, 'Episode not indexed. Refresh this series in your IPTV app.');
     ({ tmdb, season, episode } = entry);
+  }
+  const saved = await downloads.ready({ type: kind === 'movie' ? 'movie' : 'tv', id: tmdb, season, episode });
+  if (saved) {
+    res.writeHead(302, { Location: downloadURL(base, saved), 'Cache-Control': 'no-store' });
+    res.end(); return;
   }
   let lastError;
   const failedProviders = [];
@@ -418,18 +462,25 @@ async function buildPlaylist(params, base) {
   }
   if (params.get('content') === 'live') return rows.join('\n') + '\n';
   await ensureCatalog();
-  if (!seriesId) for (const item of catalog.movies) {
+  if (!seriesId) for (const item of iptvTitles('movie')) {
     rows.push(`#EXTINF:-1 tvg-id="movie-${item.id}" tvg-name="${attr(item.title)}" tvg-logo="${attr(image(item.poster_path))}" group-title="Movies" vod="true",${text(item.title)}`);
     rows.push(streamURL(base, 'movie', item.id));
   }
   const series = seriesId ? [{ id: idNumber(seriesId), type: 'tv' }] : settings.pinned.filter(pin => pin.type === 'tv');
+  const listed = new Set();
   for (const pin of series) {
     const details = await seriesDetails(pin.id, base);
     for (const season of Object.values(details.episodes)) for (const episode of season) {
       const title = `${details.info.name} S${String(episode.season).padStart(2, '0')}E${String(episode.episode_num).padStart(2, '0')} · ${episode.title}`;
       rows.push(`#EXTINF:-1 tvg-id="episode-${episode.id}" tvg-name="${attr(title)}" tvg-logo="${attr(details.info.cover)}" group-title="${attr(details.info.name)}" vod="true",${text(title)}`);
       rows.push(episode.direct_source);
+      listed.add(episode.id);
     }
+  }
+  if (!seriesId) for (const ep of downloads.readyItems()) {
+    if (ep.type !== 'tv' || listed.has(String(ep.episodeId))) continue;
+    const title = `${ep.title} S${String(ep.season).padStart(2,'0')}E${String(ep.episode).padStart(2,'0')} · ${ep.episodeName}`;
+    rows.push(`#EXTINF:-1 tvg-id="episode-${ep.episodeId}" tvg-name="${attr(title)}" tvg-logo="${attr(image(ep.poster_path))}" group-title="${attr(ep.title)}" vod="true",${text(title)}`, streamURL(base,'series',ep.episodeId));
   }
   return rows.join('\n') + '\n';
 }
@@ -447,14 +498,19 @@ async function playerAPI(params, base) {
   if (action === 'get_series_categories') return categories('tv');
   if (['get_vod_streams', 'get_series', 'get_series_latest'].includes(action)) {
     await ensureCatalog();
-    let items = action === 'get_vod_streams' ? catalog.movies : catalog.series;
+    let items = iptvTitles(action === 'get_vod_streams' ? 'movie' : 'tv');
     const category = params.get('category_id');
     if (category && category !== 'all') items = items.filter(item => genreId(item) === category);
     if (action === 'get_series_latest') items = items.slice(0, 100);
     return items.map((item, i) => action === 'get_vod_streams' ? movieRow(item, i, base) : seriesRow(item, i));
   }
   if (action === 'get_vod_info') {
-    const item = await getCatalogData(`/movie/${idNumber(params.get('vod_id'))}`, { append_to_response: 'credits' });
+    const id = idNumber(params.get('vod_id'));
+    const item = await getCatalogData(`/movie/${id}`, { append_to_response: 'credits' }).catch(error => {
+      const saved = downloads.readyItems().find(item => item.type === 'movie' && item.id === id);
+      if (!saved) throw error;
+      return savedTitle(saved);
+    });
     return { info: detailFields(item), movie_data: movieRow(item, 0, base) };
   }
   if (action === 'get_series_info') return seriesDetails(params.get('series_id'), base);
@@ -465,12 +521,12 @@ export function handleIPTV(req, res) { return userContext.run({}, () => handleIP
 async function handleIPTVRequest(req, res) {
   const url = new URL(req.url, 'http://local');
   const path = url.pathname;
-  const relevant = ['/player_api.php', '/get.php', '/xmltv.php', '/iptv/titles', '/iptv/refresh', '/iptv/library', '/iptv/sports/refresh'].includes(path) || path.startsWith('/iptv/media/') || path.startsWith('/iptv/subtitles/') || /^\/(movie|series|live)\//.test(path);
+  const relevant = ['/player_api.php', '/get.php', '/xmltv.php', '/iptv/titles', '/iptv/refresh', '/iptv/library', '/iptv/sports/refresh'].includes(path) || /^\/iptv\/(?:media|subtitles|downloads)\//.test(path) || /^\/(movie|series|live)\//.test(path);
   if (!relevant) return false;
   try {
     await initializeIPTV();
     if (req.method === 'OPTIONS') {
-      if (path.startsWith('/iptv/') && !/^\/iptv\/(media|subtitles)\//.test(path)) manageOrigin(req);
+      if (path.startsWith('/iptv/') && !/^\/iptv\/(media|subtitles|downloads)\//.test(path)) manageOrigin(req);
       res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Range' }); res.end(); return true;
     }
     const base = settings.config.server.publicUrl || origin(req);
@@ -503,6 +559,11 @@ async function handleIPTVRequest(req, res) {
       reply(req, res, 200, { added: true, title: item.title || item.name }); return true;
     }
     if (!['GET', 'HEAD'].includes(req.method) && !(req.method === 'POST' && path === '/player_api.php')) throw new HttpError(405, 'Method not allowed.');
+    const local = path.match(/^\/iptv\/downloads\/([^/]+)\/([^/]+)$/);
+    if (local) {
+      const target = assetTarget(local[1], true);
+      await serveDownloadFile(req, res, downloads.file(target.download, local[2])); return true;
+    }
     const media = path.match(/^\/iptv\/media\/([^/]+)\/(?:asset|playlist\.m3u8|key\.bin|init\.mp4|segment\.(?:ts|m4s|mp4|aac|mp3|vtt))$/);
     if (media) {
       const target = assetTarget(media[1]);
@@ -546,6 +607,9 @@ async function handleIPTVRequest(req, res) {
 }
 
 // Authenticated browser playback uses the same signed relay as IPTV players.
+function downloadURL(base, item) {
+  return base + '/iptv/downloads/' + signMedia({ download: item.storage }) + '/index.m3u8';
+}
 export async function browserPlay(req, res, user, input, signal) {
   await initializeIPTV();
   return userContext.run({ user }, async () => {
@@ -557,13 +621,18 @@ export async function browserPlay(req, res, user, input, signal) {
     }
     const type = input.type === 'tv' ? 'series' : input.type === 'movie' ? 'movie' : null;
     if (!type) throw new HttpError(400, 'Choose a movie, episode, or live event.');
+    if (!input.provider && (!input.exclude || (Array.isArray(input.exclude) && !input.exclude.length))) {
+      const saved = await downloads.ready(downloadSelection(input));
+      if (saved) return { url: downloadURL(base, saved), provider: 'downloaded', attemptedProviders: ['downloaded'] };
+    }
     if (!signal) {
       const controller = new AbortController();
       if (res.destroyed) controller.abort();
       else res.once('close', () => controller.abort());
       signal = controller.signal;
     }
-    const resolved = await resolveStream(input.id, type, input.season, input.episode, null, Boolean(input.fresh), { signal, exclude: input.exclude, provider: input.provider });
+    const exclude = Array.isArray(input.exclude) ? input.exclude.filter(p => p !== 'downloaded') : input.exclude;
+    const resolved = await resolveStream(input.id, type, input.season, input.episode, null, Boolean(input.fresh), { signal, exclude, provider: input.provider });
     console.info(`Web playback: ${resolved.provider} / ${resolved.server} (${type} ${input.id})`);
     // Use the resolver's validated identity and sign it with the source URL.
     // AVKit follows this link without needing browser cookies or JS <track>s.

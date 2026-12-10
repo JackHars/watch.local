@@ -28,13 +28,14 @@ export const MEDIA_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Apple
 const UA = MEDIA_USER_AGENT;
 const validatedPlaylists = new Map();
 const PLAYLIST_HANDOFF_MS = 90000;
-export function validatedPlaylist(url, headers) {
+export function validatedPlaylistSource(url, headers) {
   const key = JSON.stringify([url, mediaHeaders(headers)]);
   const entry = validatedPlaylists.get(key);
   if (!entry) return null;
   if (entry.expires <= Date.now()) { validatedPlaylists.delete(key); return null; }
-  return entry.text;
+  return entry;
 }
+export const validatedPlaylist = (url, headers) => validatedPlaylistSource(url, headers)?.text ?? null;
 function rememberPlaylists(playlists, headers) {
   const expires = Date.now() + PLAYLIST_HANDOFF_MS;
   for (const { requested, resolved, text } of playlists) {
@@ -42,7 +43,7 @@ function rememberPlaylists(playlists, headers) {
     for (const url of new Set([requested, resolved])) {
       const key = JSON.stringify([url, headers]);
       validatedPlaylists.delete(key);
-      validatedPlaylists.set(key, { text, expires });
+      validatedPlaylists.set(key, { text, url: resolved, expires });
     }
   }
   for (const [key, entry] of validatedPlaylists) if (entry.expires <= Date.now()) validatedPlaylists.delete(key);

@@ -12,7 +12,7 @@ export function requestLabel(target) {
   const url = new URL(target, 'http://local');
   const path = url.pathname
     .replace(/^\/(movie|series|live)\/[^/]+\/[^/]+\//, '/$1/[login]/')
-    .replace(/^\/iptv\/(media|subtitles)\/[^/]+\//, '/iptv/$1/[signed]/');
+    .replace(/^\/iptv\/(media|subtitles|downloads)\/[^/]+\//, '/iptv/$1/[signed]/');
   const action = url.searchParams.get('action');
   return action && path === '/player_api.php'
     ? `${path}?action=${action.replace(/[^a-z0-9_]/gi, '').slice(0, 40)}` : path;
@@ -58,7 +58,7 @@ export function createServer({ onRequest, mode = 'combined', network } = {}) {
       if (listener !== 'iptv' && await handleWeb(req, res)) return;
       // Browser playback keeps its signed manifests, segments and subtitles on
       // the web origin. Xtream, playlists and credentialed streams stay on IPTV.
-      if ((listener !== 'web' || /^\/iptv\/(media|subtitles)\//.test(request.pathname)) && await handleIPTV(req, res)) return;
+      if ((listener !== 'web' || /^\/iptv\/(media|subtitles|downloads)\//.test(request.pathname)) && await handleIPTV(req, res)) return;
       if (routes.has(request.pathname.slice(1)) && (listener !== 'web' || request.pathname === '/health')) {
         if (!['/health', '/api', '/providers'].includes(request.pathname)) {
           await initializeIPTV();

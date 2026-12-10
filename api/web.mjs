@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { createUpdateControl } from './updates.mjs';
 import { createUpdateRepair } from './update-repair.mjs';
 import { requireSession, sessionUser, requestOrigin, sameOrigin, lanWebUser, login, signOut, issueSession } from './sessions.mjs';
-import { initializeIPTV, browserPlay, browserLive, browserCatalog, catalogStatus, refreshCatalog, refreshLive, liveStatus } from './iptv.mjs';
+import { initializeIPTV, browserPlay, browserLive, browserCatalog, catalogStatus, refreshCatalog, refreshLive, liveStatus, downloads } from './iptv.mjs';
+import { downloadSelection } from './downloads.mjs';
 import { saveTMDBCredential } from './tmdb.mjs';
 import { getCatalogData } from './platform.mjs';
 import { watchProgressStore } from './watch-progress.mjs';
@@ -78,6 +79,7 @@ const files = new Map([
   ['/navigation.mjs', ['../public/navigation.mjs','text/javascript']],
   ['/watch-progress.mjs', ['../public/watch-progress.mjs','text/javascript']],
   ['/episodes.mjs', ['../public/episodes.mjs','text/javascript']],
+  ['/downloads.mjs', ['../public/downloads.mjs','text/javascript']],
   ['/mobile-player.mjs', ['../public/mobile-player.mjs','text/javascript']],
   ['/profiles.mjs', ['../public/profiles.mjs','text/javascript']],
   ['/boot.js', ['../public/boot.js','text/javascript']],
@@ -130,6 +132,16 @@ export async function handleWeb(req, res) {
       throw problem(405,'Unsupported repair action.');
     }
     const user = requireSession(req);
+    if (path === '/ui/downloads') {
+      if (!['GET', 'POST', 'DELETE'].includes(req.method)) throw problem(405, 'Unsupported download action.');
+      const selection = downloadSelection(req.method === 'GET' ? Object.fromEntries(url.searchParams) : await body(req));
+      if (req.method === 'DELETE') {
+        if (selection.type === 'tv' && selection.episode == null) throw problem(400, 'Choose an episode to remove.');
+        await downloads.remove(selection, user);
+      }
+      const items = req.method === 'POST' ? await downloads.enqueue(selection, user) : downloads.status(selection, user);
+      json(res, req.method === 'POST' ? 202 : 200, { items }); return true;
+    }
     if (path === '/ui/profiles' && req.method === 'GET') {
       json(res, 200, { profiles: await watchProgressStore.profiles(user.id) }); return true;
     }

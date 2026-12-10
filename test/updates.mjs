@@ -104,12 +104,16 @@ async function fixture(t) {
 
 test('updates main, installs prepared dependencies, preserves private data and respects the interval', async t => {
   const f = await fixture(t); const target = await f.push();
+  await mkdir(join(f.data, 'downloads'));
+  await writeFile(join(f.data, 'downloads', 'local-video'), 'saved video');
   const settings = await readFile(join(f.data, 'iptv.json'), 'utf8');
   const result = await f.tick();
   assert.equal(result.state, 'updated'); assert.equal(result.current, target);
   assert.equal(await f.git(f.repo, 'rev-parse', 'HEAD'), target);
   assert.equal(await readFile(join(f.repo, 'node_modules/version'), 'utf8'), 'new');
   assert.equal(await readFile(join(f.data, 'iptv.json'), 'utf8'), settings);
+  assert.equal(await readFile(join(f.data, 'downloads', 'local-video'), 'utf8'), 'saved video');
+  await assert.rejects(access(join(f.state, 'backup', 'data', 'downloads')), { code: 'ENOENT' });
   assert.equal(await readFile(join(f.data, 'watch-progress.json'), 'utf8'), '{"position":1200}');
   assert.deepEqual(f.events, ['prepare', 'stop', 'start']);
   await assert.rejects(access(join(f.state, 'transaction.json')));
@@ -143,11 +147,14 @@ test('local edits and divergent commits are preserved; disabling during preparat
 
 test('failed startup restores code, dependencies and watch history, then quarantines the failed commit', async t => {
   const f = await fixture(t); const target = await f.push(); f.fail();
+  await mkdir(join(f.data, 'downloads'));
+  await writeFile(join(f.data, 'downloads', 'local-video'), 'saved video');
   assert.equal((await f.tick()).state, 'rolled_back');
   assert.equal(await f.git(f.repo, 'rev-parse', 'HEAD'), f.original);
   assert.equal(await readFile(join(f.repo, 'node_modules/version'), 'utf8'), 'old');
   assert.equal(await readFile(join(f.data, 'watch-progress.json'), 'utf8'), '{"position":1200}');
   assert.equal(JSON.parse(await readFile(join(f.data, 'iptv.json'))).credential, 'private-fixture-value');
+  assert.equal(await readFile(join(f.data, 'downloads', 'local-video'), 'utf8'), 'saved video');
   const count = f.events.length; f.advance(); const result = await f.tick();
   assert.equal(result.failedCommit, target); assert.equal(result.state, 'rolled_back'); assert.equal(f.events.length, count);
 });

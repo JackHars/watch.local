@@ -1,3 +1,4 @@
+import { downloadControl } from './downloads.mjs';
 import { formatTimeLeft } from './watch-progress.mjs';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
@@ -36,7 +37,7 @@ function accessibleLabel(episode, view) {
 
 export function episodeCard(episode, { id, season, show, progress, seasonAirDate, image, icon, today }) {
   const view = episodePresentation(episode, progress, { today, seasonAirDate });
-  return `<button type="button" class="episode${view.upcoming ? ' is-upcoming' : ''}${view.started ? ' has-progress' : ''}" ${view.upcoming ? 'disabled' : 'data-action="play"'} data-type="tv" data-id="${esc(id)}" data-season="${esc(season)}" data-episode="${esc(episode.episode_number)}" data-title="${esc((show.name || show.title) + ' · S' + season + ' E' + episode.episode_number)}" aria-label="${esc(accessibleLabel(episode, view))}"><span class="episode-image">${image(episode.still_path || show.backdrop_path, '', 'w500')}<span class="episode-indicators" aria-hidden="true">${indicators(view, icon)}</span></span><strong>${esc(episode.episode_number)}. ${esc(episode.name || `Episode ${episode.episode_number}`)}</strong><p>${esc(episode.overview || 'Episode details are not available.')}</p></button>`;
+  return `<div class="episode-item"><button type="button" class="episode${view.upcoming ? ' is-upcoming' : ''}${view.started ? ' has-progress' : ''}" ${view.upcoming ? 'disabled' : 'data-action="play"'} data-type="tv" data-id="${esc(id)}" data-season="${esc(season)}" data-episode="${esc(episode.episode_number)}" data-title="${esc((show.name || show.title) + ' · S' + season + ' E' + episode.episode_number)}" aria-label="${esc(accessibleLabel(episode, view))}"><span class="episode-image">${image(episode.still_path || show.backdrop_path, '', 'w500')}<span class="episode-indicators" aria-hidden="true">${indicators(view, icon)}</span></span><strong>${esc(episode.episode_number)}. ${esc(episode.name || `Episode ${episode.episode_number}`)}</strong><p>${esc(episode.overview || 'Episode details are not available.')}</p></button>${downloadControl('episode',icon,episode.episode_number,view.upcoming)}</div>`;
 }
 
 export function mountEpisodeGrid(section, { id, show, profileId, api, image, icon }) {
@@ -56,12 +57,14 @@ export function mountEpisodeGrid(section, { id, show, profileId, api, image, ico
       if (!episode) continue;
       const view = episodePresentation(episode, history.get(episode.episode_number), { seasonAirDate: seasonAirDate() });
       button.disabled = view.upcoming;
+      button.nextElementSibling.hidden = view.upcoming;
       if (view.upcoming) delete button.dataset.action; else button.dataset.action = 'play';
       button.classList.toggle('is-upcoming', view.upcoming);
       button.classList.toggle('has-progress', view.started);
       button.setAttribute('aria-label', accessibleLabel(episode, view));
       button.querySelector('.episode-indicators').innerHTML = indicators(view, icon);
     }
+    section.dispatchEvent(new Event('episodes-rendered', { bubbles: true }));
   }
   async function refresh() {
     if (disposed || !select.value) return;
@@ -95,7 +98,10 @@ export function mountEpisodeGrid(section, { id, show, profileId, api, image, ico
       if (!current(version)) return;
       grid.innerHTML = `<div class="empty"><p>${esc(error.message)}</p><button type="button" class="btn" data-retry-episodes>Try again</button></div>`;
     } finally {
-      if (current(version)) grid.setAttribute('aria-busy', 'false');
+      if (current(version)) {
+        grid.setAttribute('aria-busy', 'false');
+        section.dispatchEvent(new Event('episodes-rendered', { bubbles: true }));
+      }
     }
     await progress;
   }

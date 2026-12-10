@@ -30,13 +30,21 @@ app accepts a guide, copy the `XMLTV guide` URL too. Refresh the provider in
 the app after catalog changes. The computer running this server must stay on
 and the IPTV player must be able to reach it over the LAN.
 
+## Save a title on the server
+
+Open a movie in the web UI and choose **Download movie**. For TV, choose a season under **Episodes**, then **Download season** or **Download episode**. A season queues its released episodes. You can close the browser while the server downloads them.
+
+When a title shows **Downloaded**, its usual Xtream or M3U playback URL serves the saved HLS files. While the download is queued or incomplete, the player can still request a provider stream. Refresh your IPTV catalog to see newly saved titles. The person who queued a title or an administrator can select **Downloaded** to remove it and reclaim the space.
+
+Downloads live in `data/downloads/` and survive restarts and automatic updates. One title downloads at a time. Interrupted titles restart automatically from the queue. Allow room for the full movie or season on the server disk.
+
 ## What the player receives
 
 Xtream clients get movie and series categories, movie details, complete
 season and episode listings, ZLive TV channels, and scheduled sports events.
 The M3U playlist includes TV channels, sports events, catalog movies, and episodes of
-pinned series. It accepts only `output=m3u8`; MPEG-TS remuxing and MP4
-downloads are not implemented. A live-only playlist appends `&content=live`
+pinned series, plus movies and episodes saved through the web UI. It accepts
+`output=m3u8` for HLS playback. A live-only playlist appends `&content=live`
 to the printed M3U URL. A series-only playlist appends `&series_id=1396`,
 replacing `1396` with the series TMDB ID.
 

@@ -492,3 +492,15 @@ body:has(dialog[open]){overflow:hidden}
  .library-results-heading{gap:10px;margin-bottom:16px}.library-results-heading h2{font-size:21px}.library-results-heading .text-link{font-size:13px}
  .library-page .rail-section{margin-top:32px}.library-page .section-head{padding:0;align-items:center;margin-bottom:16px}.library-page .section-head h2{font-size:22px}.library-page .section-head p{font-size:13px;line-height:1.5}
 }
+
+.download-control{display:inline-flex;align-items:center;justify-content:flex-start;gap:7px;min-height:44px;padding:6px 2px;background:transparent;border:0;border-radius:6px;color:var(--blue,#75baff);font:inherit;font-size:14px;font-weight:600;text-align:left;cursor:pointer}
+.download-control .icon{width:17px;height:17px;flex:none}
+.download-control:hover:enabled{text-decoration:underline}
+.download-control:disabled{opacity:.75;cursor:default}
+.download-control[hidden]{display:none}
+.detail-hero .download-control{margin-top:5px}
+.season-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px}
+.season-tools .field{margin:0}
+.episode-item{min-width:0}
+.episode-item>.episode{display:block;width:100%}
+.episode-item>.download-control{font-size:13px}

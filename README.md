@@ -58,7 +58,7 @@ watch.local reverse-engineers public web players to resolve their streams on dem
 
 You control the fallback order and enabled sources in Settings. If a movie or episode later reports a playback error, the web player tries another source and carries over your watched position. Attempts are bounded so unavailable titles don't loop forever.
 
-A Node.js server relays playlists, media, and supported subtitles through local signed URLs to the web player or an Xtream/M3U client. Videos aren't stored as a downloaded library. Availability depends on the upstream streams.
+A Node.js server relays playlists, media, and supported subtitles through local signed URLs to the web player or an Xtream/M3U client. Use **Download movie**, **Download episode**, or **Download season** on a title page to save it on the server. Completed downloads play directly from disk in the browser and through your existing IPTV links. Seasons include the episodes released so far.
 
 Settings, profiles, and watch history stay in your private `data/` directory; back it up when moving or reinstalling the server. LAN access is open by default; enable **Require login on LAN** in General settings if you want sign-in. IPTV clients always need credentials.
 

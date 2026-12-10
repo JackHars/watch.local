@@ -142,7 +142,7 @@ export function createUpdater(config, { run = command, fetcher = fetch, now = Da
         await rm(join(repo, 'node_modules'), { recursive: true, force: true });
         await rename(join(backup, 'node_modules'), join(repo, 'node_modules'));
       }
-      for (const entry of await readdir(data)) if (entry !== 'updates') await rm(join(data, entry), { recursive: true, force: true });
+      for (const entry of await readdir(data)) if (!['updates', 'downloads'].includes(entry)) await rm(join(data, entry), { recursive: true, force: true });
       await cp(join(backup, 'data'), data, { recursive: true });
     } else if (head !== transaction.previous) await git('reset', '--hard', transaction.previous);
     await runtime.start();
@@ -169,7 +169,7 @@ export function createUpdater(config, { run = command, fetcher = fetch, now = Da
     try {
       await report({ state: restart ? 'restarting' : 'installing', message: 'Installing the update. The server will restart briefly.' });
       await runtime.stop();
-      await cp(data, join(backup, 'data'), { recursive: true, filter: source => source !== join(data, 'updates') });
+      await cp(data, join(backup, 'data'), { recursive: true, filter: source => source !== join(data, 'updates') && source !== join(data, 'downloads') });
       transaction.phase = 'backed_up'; await writeJSON(journalFile, transaction);
       await git('merge', '--ff-only', target);
       if (await exists(join(repo, 'node_modules'))) await rename(join(repo, 'node_modules'), join(backup, 'node_modules'));
