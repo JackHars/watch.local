@@ -338,7 +338,19 @@ function attachHls(video,url,onReady,fail){
   engine.on(Hls.Events.MANIFEST_PARSED,onReady);
   engine.on(Hls.Events.ERROR,(_,event)=>{if(engine===hls&&event.fatal)fail('The stream stopped. Try again to request a fresh source.');});
   engine.on(Hls.Events.AUDIO_TRACKS_UPDATED,()=>{const select=$('#audio-track');if(!select)return;select.hidden=engine.audioTracks.length<2;select.innerHTML=engine.audioTracks.map((t,i)=>`<option value="${i}">${esc(t.name||t.lang||'Audio '+(i+1))}</option>`).join('');select.onchange=()=>engine.audioTrack=Number(select.value);});
-  engine.on(Hls.Events.SUBTITLE_TRACKS_UPDATED,()=>{const select=$('#subtitle-track');if(!select)return;select.hidden=!engine.subtitleTracks.length;select.innerHTML='<option value="-1">Subtitles off</option>'+engine.subtitleTracks.map((t,i)=>`<option value="${i}">${esc(t.name||t.lang||'Subtitle '+(i+1))}</option>`).join('');select.onchange=()=>engine.subtitleTrack=Number(select.value);});
+  engine.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+    const select = $('#subtitle-track');
+    if (!select) return;
+    select.hidden = !engine.subtitleTracks.length;
+    select.innerHTML = '<option value="-1">Subtitles off</option>' + engine.subtitleTracks.map((track, index) =>
+      `<option value="${index}">${esc(track.name || track.lang || 'Subtitle ' + (index + 1))}</option>`).join('');
+    select.value = String(engine.subtitleTrack);
+    select.onchange = () => engine.setSubtitleOption(engine.subtitleTracks[Number(select.value)] || { id: -1 });
+  });
+  engine.on(Hls.Events.SUBTITLE_TRACK_SWITCH, (_, { id }) => {
+    const select = $('#subtitle-track');
+    if (select) select.value = String(id);
+  });
 }
 function playOnMobile(data,identity,saved,controller,fresh){
   const vod=['movie','tv'].includes(data.type),query=new URLSearchParams(Object.entries(identity).filter(([,value])=>value!==null));
