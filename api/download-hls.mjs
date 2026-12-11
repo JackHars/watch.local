@@ -1,6 +1,6 @@
 import { createWriteStream } from 'node:fs';
 import { open, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pipeline } from 'node:stream/promises';
 import { highestQualityPlaylist, hlsAttributes } from './hls-quality.mjs';
@@ -10,7 +10,7 @@ import { attachSubtitles, subtitlePlaylist, subtitleSegment } from './subtitles.
 
 const MiB = 1024 * 1024;
 const reserve = 256 * MiB;
-export const assetName = /^(?:(?:index|video|p\d+)\.m3u8|c\d+\.(?:m3u8|vtt)|a\d+\.(?:ts|m4s|mp4|aac|mp3|ac3|ec3|vtt|key))$/;
+export const assetName = /^(?:(?:index|video|p\d+)\.m3u8|c\d+\.(?:m3u8|vtt)|c\d+-\d{1,9}-\d{1,9}\.vtt|a\d+\.(?:ts|m4s|mp4|aac|mp3|ac3|ec3|vtt|key))$/;
 const formats = new Set(['ts', 'm4s', 'mp4', 'aac', 'mp3', 'ac3', 'ec3', 'vtt']);
 
 async function saveCaptions(service, source, original, base, directory, signal) {
@@ -199,14 +199,30 @@ export async function archiveHls(source, directory, { signal, progress, fetchRes
 const mime = { m3u8: 'application/vnd.apple.mpegurl', ts: 'video/mp2t', mp4: 'video/mp4', m4s: 'video/iso.segment', aac: 'audio/aac', mp3: 'audio/mpeg', ac3: 'audio/ac3', ec3: 'audio/eac3', vtt: 'text/vtt', key: 'application/octet-stream' };
 
 export async function serveDownloadFile(req, res, path) {
-  const handle = await open(path, 'r').catch(error => {
+  const name = basename(path);
+  const caption = /^(c\d+)-(\d{1,9})-(\d{1,9})\.vtt$/.exec(name);
+  const stored = caption ? join(dirname(path), caption[1] + '.vtt') : path;
+  const handle = await open(stored, 'r').catch(error => {
     if (error.code === 'ENOENT') throw Object.assign(Error('Saved media not found.'), { status: 404 });
     throw error;
   });
   try {
-    const { size } = await handle.stat();
+    const { size: storedSize } = await handle.stat();
     const extension = path.split('.').pop();
     const headers = { 'Content-Type': mime[extension], 'Cache-Control': 'private, no-store', 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' };
+    // Older downloads pack many WebVTT documents in a single file. Give each
+    // its own URL so native players can load it without a Range request.
+    if (/^c\d+\.m3u8$/.test(name)) {
+      const manifest = await handle.readFile('utf8');
+      const standalone = manifest.replace(/^#EXT-X-BYTERANGE:(\d{1,9})@(\d{1,9})\r?\n(c\d+)\.vtt$/gm,
+        (_, length, offset, track) => track + '-' + offset + '-' + length + '.vtt');
+      res.writeHead(200, { ...headers, 'Content-Length': Buffer.byteLength(standalone) });
+      res.end(req.method === 'HEAD' ? undefined : standalone);
+      return;
+    }
+    const offset = caption ? Number(caption[2]) : 0;
+    const size = caption ? Number(caption[3]) : storedSize;
+    if (caption && (!size || offset + size > storedSize)) throw Object.assign(Error('Subtitle segment not found.'), { status: 404 });
     let start = 0, end = size - 1, status = 200;
     if (req.headers.range && extension !== 'm3u8') {
       const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
@@ -221,6 +237,6 @@ export async function serveDownloadFile(req, res, path) {
     }
     res.writeHead(status, { ...headers, 'Content-Length': end - start + 1 });
     if (req.method === 'HEAD' || !size) res.end();
-    else await pipeline(handle.createReadStream({ start, end }), res);
+    else await pipeline(handle.createReadStream({ start: offset + start, end: offset + end }), res);
   } finally { await handle.close(); }
 }

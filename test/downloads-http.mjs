@@ -25,6 +25,13 @@ test('web downloads feed authenticated Xtream and M3U clients even when the upst
   globalThis.fetch = async (url,opts) => {
     const u=new URL(url);
     if (u.hostname==='127.0.0.1') return transport(url,opts);
+    if (u.hostname === 'subs.wing.st' || u.hostname === 'captions.example') {
+      mediaCalls++;
+      if (!online) return new Response('', { status: 503 });
+      if (u.hostname === 'captions.example') return new Response('1\n00:00:01,000 --> 00:00:03,000\nEarly cue\n\n2\n00:01:02,000 --> 00:01:05,000\nLater cue');
+      return Response.json({ subtitles: u.searchParams.get('type') === 'movie'
+        ? [{ language: 'en', type: 'srt', url: 'https://captions.example/test.srt' }] : [] });
+    }
     if (u.hostname==='7movies.ac') {
       const path = u.searchParams.get('path');
       if (u.pathname==='/api/tv/95/season/1') return Response.json({episodes:[
@@ -40,7 +47,7 @@ test('web downloads feed authenticated Xtream and M3U clients even when the upst
       mediaCalls++;
       if(!online) return new Response('Unavailable',{status:404});
       if(u.hostname==='api.zstream.mov') return Response.json({streams:[{type:'hls',playlist:'https://offline-media.example/video.m3u8'}]});
-      if(u.pathname.endsWith('.m3u8')) return new Response('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nclip.ts\n#EXT-X-ENDLIST\n');
+      if(u.pathname.endsWith('.m3u8')) return new Response('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:66\n#EXTINF:66,\nclip.ts\n#EXT-X-ENDLIST\n');
       return new Response(video,{headers:{'content-type':'video/mp2t'}});
     }
     return new Response('Unavailable',{status:404});
@@ -79,7 +86,27 @@ test('web downloads feed authenticated Xtream and M3U clients even when the upst
   for(const path of [listing[0].direct_source, ...xtream.episodes['1'].slice(0,2).map(e=>e.direct_source)]) {
     const root=await transport(path);
     assert.equal(root.status,200);assert.ok(root.url.includes('/iptv/downloads/'));
-    const name=(await root.text()).split('\n').find(l=>l&&!l.startsWith('#'));assert.equal(name,'a0.ts');
+    let manifest = await root.text();
+    if (path === listing[0].direct_source) {
+      const rendition = manifest.match(/TYPE=SUBTITLES[^\n]+URI="([^"]+)"/)[1];
+      const subtitleList = await transport(new URL(rendition, root.url)).then(r => r.text());
+      assert.doesNotMatch(subtitleList, /BYTERANGE/);
+      const segments = subtitleList.split('\n').filter(line => line && !line.startsWith('#'));
+      assert.equal(new Set(segments).size, 2);
+      const second = new URL(segments[1], root.url);
+      const document = await transport(second).then(r => r.text());
+      assert.equal(document.match(/WEBVTT/g).length, 1);
+      assert.match(document, /Later cue/);
+      assert.doesNotMatch(document, /Early cue/);
+      const probe = await transport(second, { method: 'HEAD' });
+      assert.equal(Number(probe.headers.get('content-length')), Buffer.byteLength(document));
+      const range = await transport(second, { headers: { range: 'bytes=0-5' } });
+      assert.equal(range.status, 206);
+      assert.equal(await range.text(), 'WEBVTT');
+      assert.equal((await transport(new URL('c0-99999999-24.vtt', root.url))).status, 404);
+      manifest = await transport(new URL('video.m3u8', root.url)).then(r => r.text());
+    }
+    const name=manifest.split('\n').find(l=>l&&!l.startsWith('#'));assert.equal(name,'a0.ts');
     lastAsset=new URL(name,root.url);
     const bytes=await transport(lastAsset,{headers:{range:'bytes=188-375'}});assert.equal(bytes.status,206);
     assert.equal(bytes.headers.get('content-range'),'bytes 188-375/752');
